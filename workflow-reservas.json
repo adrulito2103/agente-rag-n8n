@@ -1,0 +1,573 @@
+{
+ "name": "Peluquería - Reservas sin superposición",
+ "nodes": [
+  {
+   "parameters": {
+    "httpMethod": "GET",
+    "path": "turnos-ocupados",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "id": "res-1",
+   "name": "Consultar ocupados",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ],
+   "webhookId": "res-ocupados"
+  },
+  {
+   "parameters": {
+    "resource": "row",
+    "operation": "get",
+    "dataTableId": {
+     "__rl": true,
+     "value": "ABFqa508zeiy7PZT",
+     "mode": "id"
+    },
+    "returnAll": true,
+    "matchType": "allConditions",
+    "filters": {
+     "conditions": []
+    },
+    "options": {}
+   },
+   "id": "res-2",
+   "name": "Leer agenda",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    240,
+    0
+   ],
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "jsCode": "\nconst min = h => { const m = /^(\\d{1,2}):(\\d{2})$/.exec(String(h || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };\nconst ocupados = $input.all().map(i => i.json)\n  .filter(f => f.dia && f.hora && f.confirmacion !== 'cancelado')\n  .map(f => ({ fecha: String(f.dia).slice(0, 10), hora: f.hora, minutos: Number(f.minutos) || 30 }));\n\n// solo horarios: nunca nombres ni teléfonos\nconst hoy = $now.toFormat('yyyy-MM-dd');\nreturn [{ json: { ocupados: ocupados.filter(o => o.fecha >= hoy) } }];\n"
+   },
+   "id": "res-3",
+   "name": "Solo horarios",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    480,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "respondWith": "firstIncomingItem",
+    "options": {}
+   },
+   "id": "res-4",
+   "name": "Enviar ocupados",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    720,
+    0
+   ]
+  },
+  {
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "turnos-reservar",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "id": "res-5",
+   "name": "Reservar turno",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    280
+   ],
+   "webhookId": "res-reservar"
+  },
+  {
+   "parameters": {
+    "resource": "row",
+    "operation": "get",
+    "dataTableId": {
+     "__rl": true,
+     "value": "ABFqa508zeiy7PZT",
+     "mode": "id"
+    },
+    "returnAll": true,
+    "matchType": "allConditions",
+    "filters": {
+     "conditions": []
+    },
+    "options": {}
+   },
+   "id": "res-6",
+   "name": "Traer turnos",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    240,
+    280
+   ],
+   "alwaysOutputData": true
+  },
+  {
+   "parameters": {
+    "jsCode": "\nconst min = h => { const m = /^(\\d{1,2}):(\\d{2})$/.exec(String(h || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };\nconst ocupados = $input.all().map(i => i.json)\n  .filter(f => f.dia && f.hora && f.confirmacion !== 'cancelado')\n  .map(f => ({ fecha: String(f.dia).slice(0, 10), hora: f.hora, minutos: Number(f.minutos) || 30 }));\n\nconst b = $('Reservar turno').first().json.body || {};\nconst nombre = String(b.nombre || '').trim();\nconst telefono = String(b.telefono || '').replace(/\\D/g, '');\nconst servicio = String(b.servicio || '').toLowerCase().trim();\nconst datos = { 'corte': [30, 15000], 'corte con barba': [45, 22000] }[servicio];\nconst [minutos, precio] = Array.isArray(datos) ? datos : [0, 0];\n// el agente a veces manda fecha y hora juntas en formato ISO: se toma solo cada parte\nconst fecha = String(b.fecha || '').slice(0, 10);\nconst hora = String(b.hora || '').replace(/^.*T/, '').slice(0, 5);\nconst inicio = min(hora), fin = inicio + minutos;\nconst cuando = DateTime.fromISO(fecha + 'T' + hora);\nconst errores = [];\nif (!/\\p{L}/u.test(nombre)) errores.push('falta el nombre');\nif (telefono.length < 8 || telefono.length > 15) errores.push('el teléfono tiene que tener entre 8 y 15 números');\nif (!minutos) errores.push('el servicio tiene que ser corte o corte con barba');\nconst dia = DateTime.fromISO(fecha).weekday;\nif (!(dia >= 2 && dia <= 6)) errores.push('atendemos de martes a sábado');\nif (!((inicio >= 540 && fin <= 780) || (inicio >= 1020 && fin <= 1260))) errores.push('el turno tiene que entrar entre 9 y 13 o entre 17 y 21');\nif (!(cuando.isValid && cuando > $now)) errores.push('la fecha y la hora tienen que ser futuras');\nlet codigo = 400;\nif (!errores.length && ocupados.some(o => o.fecha === fecha && inicio < min(o.hora) + o.minutos && fin > min(o.hora))) {\n  errores.push('ese horario ya está reservado, elegí otro');\n  codigo = 409;\n}\nconst numero = 1 + Math.max(0, ...$input.all().map(i => Number(i.json.numero) || 0));\nreturn [{ json: { ok: !errores.length, codigo, motivo: errores.join('; '),\n  fila: { numero, dia: fecha, hora, cliente: nombre, email: '', telefono, peluquero: 'Peluquería',\n          servicio, minutos, precio, confirmacion: 'confirmado', nota: 'Reservado online' } } }];\n"
+   },
+   "id": "res-7",
+   "name": "Validar y revisar",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    480,
+    280
+   ]
+  },
+  {
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose",
+      "version": 2
+     },
+     "conditions": [
+      {
+       "id": "c1",
+       "leftValue": "={{ $json.ok }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   },
+   "id": "res-8",
+   "name": "¿Se puede reservar?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2.2,
+   "position": [
+    720,
+    280
+   ]
+  },
+  {
+   "parameters": {
+    "jsCode": "return [{ json: $input.first().json.fila }];"
+   },
+   "id": "res-9",
+   "name": "Fila",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    960,
+    180
+   ]
+  },
+  {
+   "parameters": {
+    "resource": "row",
+    "operation": "insert",
+    "dataTableId": {
+     "__rl": true,
+     "value": "ABFqa508zeiy7PZT",
+     "mode": "id"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": null,
+     "matchingColumns": [],
+     "schema": []
+    },
+    "options": {}
+   },
+   "id": "res-10",
+   "name": "Guardar turno",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    1200,
+    180
+   ]
+  },
+  {
+   "parameters": {
+    "url": "https://dolarapi.com/v1/dolares/oficial",
+    "options": {
+     "response": {
+      "response": {
+       "fullResponse": true,
+       "neverError": true
+      }
+     },
+     "timeout": 5000
+    }
+   },
+   "id": "res-11",
+   "name": "Consultar dólar",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    1440,
+    180
+   ],
+   "onError": "continueRegularOutput",
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 1000
+  },
+  {
+   "parameters": {
+    "jsCode": "\nconst f = $('Validar y revisar').first().json.fila;\nconst r = $input.first().json;\nconst venta = r.statusCode === 200 && r.body && r.body.venta > 0 ? r.body.venta : 0;\nconst out = { estado: 'turno reservado', numero: f.numero, cliente: f.cliente, telefono: f.telefono,\n  servicio: f.servicio, fecha: DateTime.fromISO(f.dia).toFormat('dd/MM/yyyy'), hora: f.hora, precio_pesos: f.precio };\nif (venta) out.precio_dolares = Math.round(f.precio / venta * 100) / 100;\nelse out.aviso = 'No se pudo consultar el dólar: precio solo en pesos.';\nreturn [{ json: out }];\n"
+   },
+   "id": "res-12",
+   "name": "Armar confirmación",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1680,
+    180
+   ]
+  },
+  {
+   "parameters": {
+    "respondWith": "firstIncomingItem",
+    "options": {}
+   },
+   "id": "res-13",
+   "name": "Confirmar",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    1920,
+    180
+   ]
+  },
+  {
+   "parameters": {
+    "respondWith": "json",
+    "responseBody": "={{ { estado: 'no se pudo reservar', motivo: $json.motivo } }}",
+    "options": {
+     "responseCode": "={{ $json.codigo }}"
+    }
+   },
+   "id": "res-14",
+   "name": "Rechazar",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    960,
+    400
+   ]
+  },
+  {
+   "parameters": {
+    "path": "turnos",
+    "responseMode": "responseNode",
+    "options": {}
+   },
+   "id": "res-15",
+   "name": "Abrir página",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    -240
+   ],
+   "webhookId": "res-pagina"
+  },
+  {
+   "parameters": {
+    "respondWith": "text",
+    "responseBody": "<!doctype html>\n<html lang=\"es\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Pedir turno</title>\n<style>\n  body{font:1rem/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;background:#f4f4f5;color:#18181b;margin:0;padding:24px 16px}\n  main{max-width:420px;margin:auto;background:#fff;border:1px solid #d4d4d8;border-radius:12px;padding:24px}\n  h1{font-size:1.5rem;line-height:1.25;margin:0 0 4px}\n  .nota,.ayuda{margin:0;color:#52525b;font-size:.875rem;font-weight:400}\n  .rotulo{display:block;margin-top:20px;font-weight:600;padding:0}\n  fieldset{border:0;margin:0;padding:0;min-width:0}\n  input,select,button{font:inherit;box-sizing:border-box;min-height:48px;border:1px solid #71717a;border-radius:8px;padding:10px 12px;background:#fff;color:inherit}\n  input,select{width:100%;margin-top:6px}\n  .opcion{display:flex;align-items:center;gap:12px;min-height:48px;margin-top:8px;padding:8px 12px;border:1px solid #71717a;border-radius:8px;cursor:pointer}\n  .opcion input{width:20px;height:20px;min-height:0;margin:0;accent-color:#18181b}\n  .opcion:has(input:checked){border-color:#18181b;box-shadow:0 0 0 1px #18181b}\n  :focus-visible{outline:3px solid #1d4ed8;outline-offset:2px}\n  [aria-invalid=\"true\"]{border:2px solid #b91c1c}\n  .error{display:block;color:#b91c1c;font-size:.875rem;font-weight:400;margin-top:4px}\n  .error:empty{display:none}\n  .mes{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px}\n  #titulo{display:block;text-align:center}\n  #titulo::first-letter{text-transform:uppercase}\n  .mes button{width:48px;cursor:pointer}\n  .grilla{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}\n  .grilla span{font-size:.875rem;color:#52525b}\n  .grilla button{min-height:44px;padding:0;cursor:pointer}\n  button:disabled{color:#a1a1aa;border-color:#e4e4e7;cursor:default}\n  .grilla button.elegido{background:#18181b;color:#fff;border-color:#18181b;font-weight:700}\n  #reintentar{width:100%;margin-top:8px;cursor:pointer}\n  [hidden]{display:none !important}\n  #otro,#enviar{width:100%;margin-top:24px;background:#18181b;color:#fff;border:0;font-weight:600;cursor:pointer}\n  #enviar:disabled{background:#d4d4d8;color:#52525b}\n  #respuesta{margin-top:16px;padding:12px;border-radius:8px;white-space:pre-line}\n  #respuesta:empty{display:none}\n  #listo{display:none}\n  #listo dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:16px 0}\n  #listo dt{color:#52525b;text-transform:capitalize}\n  #listo dd{margin:0;font-weight:600}\n</style>\n</head>\n<body>\n<main>\n  <h1>Pedir turno (práctica)</h1>\n  <p class=\"nota\">Martes a sábado, de 9 a 13 y de 17 a 21.</p>\n  <form id=\"f\">\n    <label class=\"rotulo\" for=\"nombre\">Nombre y apellido</label>\n    <input id=\"nombre\" required maxlength=\"40\" autocomplete=\"name\" aria-describedby=\"error-nombre\">\n    <span class=\"error\" id=\"error-nombre\"></span>\n\n    <label class=\"rotulo\" for=\"telefono\">Teléfono celular</label>\n    <p class=\"ayuda\" id=\"ayuda-telefono\">Con código de área, solo números. Lo usamos para el recordatorio del turno.</p>\n    <input id=\"telefono\" type=\"tel\" required inputmode=\"numeric\" maxlength=\"15\" autocomplete=\"tel\" aria-describedby=\"ayuda-telefono error-telefono\">\n    <span class=\"error\" id=\"error-telefono\"></span>\n\n    <fieldset id=\"servicio\">\n      <legend class=\"rotulo\">Servicio</legend>\n      <label class=\"opcion\"><input type=\"radio\" name=\"servicio\" value=\"corte\" checked> <span>Corte · 30 min · $15.000<span class=\"usd\" data-pesos=\"15000\"></span></span></label>\n      <label class=\"opcion\"><input type=\"radio\" name=\"servicio\" value=\"corte con barba\"> <span>Corte con barba · 45 min · $22.000<span class=\"usd\" data-pesos=\"22000\"></span></span></label>\n    </fieldset>\n\n    <span class=\"rotulo\">Día</span>\n    <div class=\"mes\">\n      <button type=\"button\" id=\"antes\" aria-label=\"Mes anterior\">‹</button>\n      <b id=\"titulo\"></b>\n      <button type=\"button\" id=\"despues\" aria-label=\"Mes siguiente\">›</button>\n    </div>\n    <div class=\"grilla\" id=\"dias\"></div>\n    <label class=\"rotulo\" for=\"hora\">Hora</label>\n    <select id=\"hora\"></select>\n    <button id=\"enviar\">Reservar turno</button>\n  </form>\n  <div id=\"respuesta\" role=\"status\" aria-live=\"polite\"></div>\n  <button type=\"button\" id=\"reintentar\" hidden>Reintentar</button>\n  <section id=\"listo\">\n    <h1 id=\"titulo-listo\" tabindex=\"-1\">✅ Turno reservado</h1>\n    <p class=\"nota\">Te esperamos. Guardá estos datos.</p>\n    <dl id=\"detalle\"></dl>\n    <button type=\"button\" id=\"otro\">Pedir otro turno</button>\n  </section>\n</main>\n<script>\n// --- reglas de la peluquería (las mismas que controla n8n) ---\n// servida por n8n usa esa misma dirección; abierta como archivo usa la de esta PC\nconst BASE = location.protocol.startsWith(\"http\") ? location.protocol + \"//\" + location.host : \"http://localhost:5678\";\nconst URL_RESERVAR = BASE + \"/webhook/turnos-reservar\";\nconst URL_OCUPADOS = BASE + \"/webhook/turnos-ocupados\";\nconst BLOQUES = [[9 * 60, 13 * 60], [17 * 60, 21 * 60]];\nconst DURACION = { \"corte\": 30, \"corte con barba\": 45 };\nconst DIAS_HABILES = [2, 3, 4, 5, 6]; // martes a sábado (0 = domingo)\n\nconst dos = n => String(n).padStart(2, \"0\");\nconst iso = d => d.getFullYear() + \"-\" + dos(d.getMonth() + 1) + \"-\" + dos(d.getDate());\n\n// horarios en los que el servicio entra entero; hoy solo los que todavía no pasaron\nfunction horarios(servicio, dia, ahora, ocupados = []) {\n  if (!DIAS_HABILES.includes(dia.getDay())) return [];\n  const lista = [], dur = DURACION[servicio];\n  const min = h => Number(h.slice(0, -3)) * 60 + Number(h.slice(-2));\n  const tomados = ocupados.filter(o => o.fecha === iso(dia)).map(o => [min(o.hora), min(o.hora) + o.minutos]);\n  for (const [desde, hasta] of BLOQUES)\n    for (let m = desde; m + dur <= hasta; m += dur) {\n      const momento = new Date(dia.getFullYear(), dia.getMonth(), dia.getDate(), 0, m);\n      if (momento > ahora && !tomados.some(([a, b]) => m < b && m + dur > a)) lista.push(dos(Math.floor(m / 60)) + \":\" + dos(m % 60));\n    }\n  return lista;\n}\n// --- fin de las reglas ---\n\nconst $ = id => document.getElementById(id);\n\n// precio orientativo en dólares; si la API no responde quedan solo los pesos\nconst enDolares = n => \"US$ \" + n.toLocaleString(\"es-AR\", { minimumFractionDigits: 2, maximumFractionDigits: 2 });\n(async () => {\n  try {\n    const r = await fetch(\"https://dolarapi.com/v1/dolares/oficial\", { signal: AbortSignal.timeout(8000) });\n    const { venta } = await r.json();\n    if (venta > 0) for (const el of document.querySelectorAll(\".usd\"))\n      el.textContent = \" · \" + enDolares(el.dataset.pesos / venta);\n  } catch (e) {}\n})();\nconst servicio = () => document.querySelector(\"input[name=servicio]:checked\").value;\nconst hoy = new Date();\nlet mes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);\nlet elegido = null;\nlet ocupados = [];\nlet agendaLista = false;\n\nfunction primerDiaLibre() {\n  for (let i = 0; i < 14; i++) {\n    const d = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + i);\n    if (horarios(servicio(), d, new Date(), ocupados).length) return d;\n  }\n  return null;\n}\n\nfunction dibujarCalendario() {\n  $(\"titulo\").textContent = mes.toLocaleDateString(\"es-AR\", { month: \"long\", year: \"numeric\" });\n  $(\"antes\").disabled = mes <= new Date(hoy.getFullYear(), hoy.getMonth(), 1);\n  $(\"despues\").disabled = mes >= new Date(hoy.getFullYear(), hoy.getMonth() + 2, 1);\n  const grilla = $(\"dias\");\n  grilla.innerHTML = \"\";\n  for (const n of [\"lu\", \"ma\", \"mi\", \"ju\", \"vi\", \"sá\", \"do\"]) {\n    const s = document.createElement(\"span\");\n    s.textContent = n;\n    grilla.append(s);\n  }\n  for (let i = 0; i < (mes.getDay() + 6) % 7; i++) grilla.append(document.createElement(\"i\"));\n  const total = new Date(mes.getFullYear(), mes.getMonth() + 1, 0).getDate();\n  for (let n = 1; n <= total; n++) {\n    const d = new Date(mes.getFullYear(), mes.getMonth(), n);\n    const b = document.createElement(\"button\");\n    b.type = \"button\";\n    b.textContent = n;\n    b.setAttribute(\"aria-label\", d.toLocaleDateString(\"es-AR\", { weekday: \"long\", day: \"numeric\", month: \"long\" }));\n    b.disabled = horarios(servicio(), d, new Date(), ocupados).length === 0;\n    if (elegido && iso(d) === iso(elegido)) { b.className = \"elegido\"; b.setAttribute(\"aria-pressed\", \"true\"); }\n    b.onclick = () => { elegido = d; actualizar(); };\n    grilla.append(b);\n  }\n}\n\nfunction actualizar() {\n  const libres = elegido ? horarios(servicio(), elegido, new Date(), ocupados) : [];\n  const antes = $(\"hora\").value;\n  $(\"hora\").innerHTML = \"\";\n  for (const h of libres) $(\"hora\").add(new Option(h, h));\n  if (libres.includes(antes)) $(\"hora\").value = antes;\n  if (!libres.length) $(\"hora\").add(new Option(\"No quedan horarios este día\", \"\"));\n  $(\"enviar\").disabled = !agendaLista || libres.length === 0;\n  dibujarCalendario();\n}\n\nfunction mostrar(texto, fondo) {\n  const caja = $(\"respuesta\");\n  caja.textContent = texto;\n  caja.style.background = fondo;\n}\n\n// menos para escribir: recuerda el último nombre y no deja cargar números ni símbolos\ntry { $(\"nombre\").value = localStorage.getItem(\"nombre\") || \"\"; } catch (e) {}\n$(\"nombre\").oninput = () => {\n  $(\"nombre\").value = $(\"nombre\").value.replace(/[^\\p{L} '.-]/gu, \"\");\n  try { localStorage.setItem(\"nombre\", $(\"nombre\").value); } catch (e) {}\n};\n\ntry { $(\"telefono\").value = localStorage.getItem(\"telefono\") || \"\"; } catch (e) {}\n$(\"telefono\").oninput = () => {\n  $(\"telefono\").value = $(\"telefono\").value.replace(/\\D/g, \"\");\n  try { localStorage.setItem(\"telefono\", $(\"telefono\").value); } catch (e) {}\n};\n\n// pide algo a n8n con tiempo límite y sin romperse si la respuesta no es la esperada\nasync function pedir(url, opciones = {}) {\n  const r = await fetch(url, { ...opciones, signal: AbortSignal.timeout(15000) });\n  let datos = null;\n  try { datos = await r.json(); } catch (e) {}\n  return { codigo: r.status, ok: r.ok, datos };\n}\n\nfunction sinConexion(error) {\n  return error && error.name === \"TimeoutError\"\n    ? \"El sistema tardó demasiado en responder.\"\n    : \"No pudimos conectar con el sistema de turnos. Revisá tu conexión y probá de nuevo.\";\n}\n\n// sin la agenda no se deja reservar: se podría ofrecer un horario ocupado\nasync function traerOcupados() {\n  try {\n    const r = await pedir(URL_OCUPADOS);\n    if (!r.ok || !Array.isArray(r.datos && r.datos.ocupados)) throw new Error(\"respuesta inesperada\");\n    ocupados = r.datos.ocupados;\n    agendaLista = true;\n  } catch (error) {\n    agendaLista = false;\n    mostrar(\"No pudimos cargar los horarios disponibles. \" + sinConexion(error), \"#fee2e2\");\n  }\n  $(\"reintentar\").hidden = agendaLista;\n  actualizar();\n  return agendaLista;\n}\n$(\"reintentar\").onclick = async () => {\n  mostrar(\"Cargando horarios...\", \"#eee\");\n  if (await traerOcupados()) $(\"respuesta\").textContent = \"\";\n};\n\nfunction verPantalla(reservado) {\n  $(\"f\").style.display = reservado ? \"none\" : \"\";\n  document.querySelector(\"main > h1\").style.display = reservado ? \"none\" : \"\";\n  document.querySelector(\"main > .nota\").style.display = reservado ? \"none\" : \"\";\n  $(\"listo\").style.display = reservado ? \"block\" : \"none\";\n  $(\"respuesta\").textContent = \"\";\n  scrollTo(0, 0);\n  (reservado ? $(\"titulo-listo\") : $(\"nombre\")).focus();\n}\n$(\"otro\").onclick = () => verPantalla(false);\n\n$(\"servicio\").onchange = actualizar;\n$(\"antes\").onclick = () => { mes = new Date(mes.getFullYear(), mes.getMonth() - 1, 1); dibujarCalendario(); };\n$(\"despues\").onclick = () => { mes = new Date(mes.getFullYear(), mes.getMonth() + 1, 1); dibujarCalendario(); };\n\nfunction marcar(id, mensaje) {\n  $(id).setAttribute(\"aria-invalid\", mensaje ? \"true\" : \"false\");\n  $(\"error-\" + id).textContent = mensaje;\n  return !mensaje;\n}\n\n$(\"f\").noValidate = true;\n$(\"f\").addEventListener(\"submit\", async (e) => {\n  e.preventDefault();\n  const okNombre = marcar(\"nombre\", $(\"nombre\").value.trim() ? \"\" : \"Escribí tu nombre y apellido.\");\n  const okTel = marcar(\"telefono\", $(\"telefono\").value.length >= 8 ? \"\" : \"Escribí tu teléfono con código de área, al menos 8 números.\");\n  if (!okNombre || !okTel) return $(okNombre ? \"telefono\" : \"nombre\").focus();\n  if (!elegido || !$(\"hora\").value) return mostrar(\"Elegí un día y un horario.\", \"#fee2e2\");\n  mostrar(\"Reservando...\", \"#eee\");\n  $(\"enviar\").disabled = true;\n  $(\"enviar\").textContent = \"Reservando...\";\n  try {\n    const r = await pedir(URL_RESERVAR, {\n      method: \"POST\",\n      headers: { \"Content-Type\": \"application/json\" },\n      body: JSON.stringify({ nombre: $(\"nombre\").value, telefono: $(\"telefono\").value,\n                             servicio: servicio(), fecha: iso(elegido), hora: $(\"hora\").value })\n    });\n    const d = r.datos || {};\n    if (r.codigo === 400 || r.codigo === 409) {\n      await traerOcupados();\n      mostrar(\"No se pudo reservar: \" + (d.motivo || \"revisá los datos\") + \".\", \"#fee2e2\");\n    } else if (!r.ok || d.estado !== \"turno reservado\") {\n      mostrar(\"El sistema de turnos tuvo un problema y no confirmó la reserva. Probá de nuevo en unos minutos.\", \"#fee2e2\");\n    } else {\n      await traerOcupados();\n      $(\"detalle\").replaceChildren();\n      for (const [k, v] of Object.entries(d)) {\n        if (k === \"estado\") continue;\n        const dt = document.createElement(\"dt\"), dd = document.createElement(\"dd\");\n        dt.textContent = k.replaceAll(\"_\", \" \");\n        dd.textContent = k === \"precio_pesos\" ? \"$\" + Number(v).toLocaleString(\"es-AR\")\n                       : k === \"precio_dolares\" ? enDolares(v) : v;\n        $(\"detalle\").append(dt, dd);\n      }\n      verPantalla(true);\n    }\n  } catch (error) {\n    // puede haberse guardado igual: se vuelve a leer la agenda antes de reintentar\n    await traerOcupados();\n    mostrar(\"No sabemos si el turno quedó reservado. \" + sinConexion(error) +\n      \" Si el horario ya no aparece en la lista, no lo pidas de nuevo y consultá en la peluquería.\", \"#fee2e2\");\n  }\n  $(\"enviar\").textContent = \"Reservar turno\";\n  actualizar();\n});\n\nfor (const id of [\"nombre\", \"telefono\"]) $(id).addEventListener(\"input\", () => marcar(id, \"\"));\n\nelegido = primerDiaLibre();\nif (elegido) mes = new Date(elegido.getFullYear(), elegido.getMonth(), 1);\nactualizar();\ntraerOcupados();\n</script>\n</body>\n</html>\n",
+    "options": {
+     "responseHeaders": {
+      "entries": [
+       {
+        "name": "Content-Type",
+        "value": "text/html; charset=utf-8"
+       }
+      ]
+     }
+    }
+   },
+   "id": "res-16",
+   "name": "Enviar página",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    240,
+    -240
+   ]
+  },
+  {
+   "parameters": {
+    "resource": "event",
+    "operation": "create",
+    "calendar": {
+     "__rl": true,
+     "mode": "id",
+     "value": "TU_CALENDARIO@gmail.com"
+    },
+    "start": "={{ DateTime.fromISO($('Validar y revisar').first().json.fila.dia + 'T' + $('Validar y revisar').first().json.fila.hora).toISO() }}",
+    "end": "={{ DateTime.fromISO($('Validar y revisar').first().json.fila.dia + 'T' + $('Validar y revisar').first().json.fila.hora).plus({ minutes: $('Validar y revisar').first().json.fila.minutos }).toISO() }}",
+    "additionalFields": {
+     "summary": "={{ $('Validar y revisar').first().json.fila.servicio + ' - ' + $('Validar y revisar').first().json.fila.cliente }}",
+     "description": "={{ 'Tel: ' + $('Validar y revisar').first().json.fila.telefono + ' · $' + $('Validar y revisar').first().json.fila.precio }}"
+    }
+   },
+   "id": "res-17",
+   "name": "Agendar en Calendar",
+   "type": "n8n-nodes-base.googleCalendar",
+   "typeVersion": 1.3,
+   "position": [
+    2160,
+    180
+   ],
+   "onError": "continueErrorOutput",
+   "credentials": {
+    "googleCalendarOAuth2Api": {
+     "name": "Google Calendar account"
+    }
+   },
+   "retryOnFail": true,
+   "maxTries": 3,
+   "waitBetweenTries": 2000
+  },
+  {
+   "id": "res-aviso-cal",
+   "name": "Avisar falla de agenda",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    2420,
+    300
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "insert",
+    "dataTableId": {
+     "__rl": true,
+     "mode": "name",
+     "value": "registro_agente"
+    },
+    "columns": {
+     "mappingMode": "defineBelow",
+     "matchingColumns": [],
+     "value": {
+      "tipo": "error",
+      "canal": "agenda",
+      "detalle": "=Turno {{ $('Validar y revisar').first().json.fila.numero }} guardado, pero no se agendó en Calendar: cargarlo a mano"
+     },
+     "schema": [
+      {
+       "id": "tipo",
+       "displayName": "tipo",
+       "type": "string",
+       "display": true,
+       "required": false,
+       "defaultMatch": false,
+       "canBeUsedToMatch": true
+      },
+      {
+       "id": "canal",
+       "displayName": "canal",
+       "type": "string",
+       "display": true,
+       "required": false,
+       "defaultMatch": false,
+       "canBeUsedToMatch": true
+      },
+      {
+       "id": "detalle",
+       "displayName": "detalle",
+       "type": "string",
+       "display": true,
+       "required": false,
+       "defaultMatch": false,
+       "canBeUsedToMatch": true
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "connections": {
+  "Abrir página": {
+   "main": [
+    [
+     {
+      "node": "Enviar página",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Consultar ocupados": {
+   "main": [
+    [
+     {
+      "node": "Leer agenda",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Leer agenda": {
+   "main": [
+    [
+     {
+      "node": "Solo horarios",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Solo horarios": {
+   "main": [
+    [
+     {
+      "node": "Enviar ocupados",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Reservar turno": {
+   "main": [
+    [
+     {
+      "node": "Traer turnos",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Traer turnos": {
+   "main": [
+    [
+     {
+      "node": "Validar y revisar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Validar y revisar": {
+   "main": [
+    [
+     {
+      "node": "¿Se puede reservar?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "¿Se puede reservar?": {
+   "main": [
+    [
+     {
+      "node": "Fila",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Rechazar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Fila": {
+   "main": [
+    [
+     {
+      "node": "Guardar turno",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Guardar turno": {
+   "main": [
+    [
+     {
+      "node": "Consultar dólar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Consultar dólar": {
+   "main": [
+    [
+     {
+      "node": "Armar confirmación",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Armar confirmación": {
+   "main": [
+    [
+     {
+      "node": "Confirmar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Confirmar": {
+   "main": [
+    [
+     {
+      "node": "Agendar en Calendar",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Agendar en Calendar": {
+   "main": [
+    [],
+    [
+     {
+      "node": "Avisar falla de agenda",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "America/Argentina/Buenos_Aires"
+ }
+}
